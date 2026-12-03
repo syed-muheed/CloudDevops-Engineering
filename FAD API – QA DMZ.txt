@@ -1,0 +1,100 @@
+FAD API – Removal of DEV and PS resources from QA DMZ
+
+DEV, PS and QA FAD API services were configured in the QA DMZ project using a common internal load balancer. The requirement was to remove the DEV and PS resources and retain only the QA configuration.
+
+Step 1: 
+Reviewed the existing load balancer configuration in GCP Console and the corresponding Terraform files.
+- 6-application-load-balancer-fad.tf
+- 4-cloud-run-fad-api.tf
+Identified the dependencies between the URL map, backend services, network endpoint groups and Cloud Run services.
+
+Step 2: 
+Updated the ILB URL map
+File: 6-application-load-balancer-fad.tf
+
+Module: fadapi-dmz-application-loadbalancer
+
+Updated the host_rule and path_matchers to consider only the current environment using [var.environment].
+
+Updated host rule:
+host_rule = [for cr_env in [var.environment] :
+  {
+    hosts        = [var.internal_regional_alb_hosts_fad[cr_env]]
+    path_matcher = "${cr_env}-env-allpaths"
+  }
+]
+
+
+Updated path matchers:
+path_matchers = [for cr_env in [var.environment] :
+  {
+    path_matcher_name = "${cr_env}-env-allpaths"
+    path_rule = [{
+      paths   = ["/*"]
+      service = module.fadapi-dmz-application-loadbalancer[0].backend
+    }]
+  }
+]
+
+This allows the load balancer to maintain only the QA host and path rules.
+
+Step 3: 
+Removed DEV and PS backend services
+File: 6-application-load-balancer-fad.tf
+
+Commented out the entire resource block responsible for creating backend services for environments other than the primary environment.
+
+Removed the additional backend service references from the load balancer module:
+resource "google_compute_region_backend_service" "fadapi-backend"
+
+Updated backend service reference:
+service = module.fadapi-dmz-application-loadbalancer[0].backend
+
+Updated depends_on to retain only the SSL certificate dependency:
+depends_on = [
+  data.google_compute_region_ssl_certificate.app-fadapi2-northwell-io
+]
+
+Backend services deleted:
+- p-d-fadapi-dmz-reg-internal-alb-backend-service
+- p-ps-fadapi-dmz-reg-internal-alb-backend-service
+
+Step 4: 
+Removed DEV and PS network endpoint groups
+File: 6-application-load-balancer-fad.tf
+
+After removing the backend services, updated the for_each condition in the network endpoint group resource.
+
+Resource:
+resource "google_compute_region_network_endpoint_group" "fadapi-network-endpoint-group"
+
+Before:
+for_each = toset(local.create_backends)
+
+After:
+for_each = toset([])
+
+Passing an empty set removes the additional DEV and PS NEGs. The primary QA NEG is managed separately by the load balancer module.
+NEGs deleted:
+- fadapi-d-network-endpoint
+- fadapi-ps-network-endpoint
+
+Step 5: 
+Removed DEV and PS Cloud Run services
+File: 4-cloud-run-fad-api.tf
+
+Module: cr-fad-api
+
+Updated the for_each condition to maintain the Cloud Run service only for the current environment.
+
+Updated configuration:
+for_each = var.create_pnt ? { for env in [var.environment] : env => env } : {}
+
+Since var.environment is qa, only the QA FAD API Cloud Run service will be maintained in the QA DMZ project.
+
+Resources deleted:
+
+Resource	                        DEV	        PS
+FAD API Cloud Run service	        Deleted	    Deleted
+Service account	                    Deleted	    Deleted
+roles/vpcaccess.user IAM membership	Deleted	    Deleted
