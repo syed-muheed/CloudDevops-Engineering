@@ -1,0 +1,167 @@
+FAD API - TERRAFORM TAINT ISSUE AND RCA REPORT
+============================================================
+
+BACKGROUND
+------------------------------------------------------------
+As part of FAD API infrastructure provisioning, the service account
+configuration was added to Terraform to support Cloud Run jobs.
+
+
+During the initial Terraform execution, Cloud Run job creation failed
+with IAM permission errors. Subsequent Terraform executions attempted
+to replace affected resources reported as tainted. Replacement was
+blocked by deletion protection. Manual recovery attempts were also
+unsuccessful.
+
+DETAILED ERRORS OBSERVED
+------------------------------------------------------------
+
+3.1 Secret Manager permission denied
+
+Error waiting to create Job: Error waiting for Creating Job:
+Error code 9: Permission denied on secret.
+
+The runtime service account lacked effective access to the required
+Secret Manager secrets at the time of deployment. The error explicitly
+identified the required role: roles/secretmanager.secretAccessor.
+
+
+3.2 Service account ActAs permission denied
+
+Error creating Job: googleapi: Error 403:
+Permission 'iam.serviceaccounts.actAs' denied on service account
+(or it may not exist).
+
+
+3.3 Terraform taint and deletion protection
+
+Error: cannot destroy job without setting deletion_protection=false
+and running 'terraform apply'
+
+Terraform attempted resource replacement, but deletion protection
+prevented destruction. Sentinel policies passed in the captured run;
+the apply stage failed. The exact event that originally marked each
+resource as tainted has not been verified.
+
+
+
+3.4 Unsupported deletion protection argument
+
+The following configuration was attempted:
+    deletion_protection_enabled = false
+
+Error: Unsupported argument
+An argument named "deletion_protection_enabled" is not expected here.
+
+File: 18-cloud-run-fad-api-job.tf, line 38.
+Correct argument:
+    deletion_protection = false
+
+The correct value must be successfully recorded in Terraform state
+before protected destruction can proceed. A tainted resource may need
+controlled state recovery before an in-place update is possible.
+
+
+3.5 Terraform workspace state lock
+
+Error: Error acquiring the state lock
+Error message: workspace already locked
+
+Affected workspace: NorthwellHealth-TFCB/p-qa-pnt-001
+
+The untaint operation could not acquire the state lock. Investigate
+whether an active operation owns the lock before any authorized unlock.
+
+
+3.6 Terraform state upload failure
+
+Attempted resource instance:
+google_cloud_run_v2_job.fad_api_job["reports-all"]
+
+Error writing state file: error uploading state: resource not found
+
+The updated state was not successfully uploaded. The team reported
+insufficient permissions to perform untaint. The exact reason for the
+upload failure is not established by the error alone. Verify the
+workspace, authentication, state read/write access and backend status.
+
+
+
+AFFECTED RESOURCES
+------------------------------------------------------------
+Cloud Run job instances identified in the screenshots:
+
+google_cloud_run_v2_job.fad_api_job["reports-all"]
+google_cloud_run_v2_job.fad_api_job["realtime-process-messages-epic"]
+google_cloud_run_v2_job.fad_api_job["migrate"]
+
+The complete list of tainted resources must be confirmed from state.
+
+
+
+TROUBLESHOOTING ACTIVITIES PERFORMED
+------------------------------------------------------------
+01. Added service account configuration - configuration introduced.
+02. Executed Terraform deployment - IAM permission errors.
+03. Re-executed deployment - deletion protection error.
+04. Updated deletion protection configuration - unsupported argument.
+05. Attempted manual untaint - Terraform version mismatch.
+06. Attempted another Terraform version - version mismatch.
+07. Retried untaint - workspace state lock error.
+08. Retried state modification - remote state upload failure.
+09. Attempted state inspection - undeclared variable errors.
+
+
+ROOT CAUSE ANALYSIS (RCA)
+------------------------------------------------------------
+Initial deployment failure (confirmed): Ineffective Secret Manager
+access and service account ActAs permissions during job creation.
+
+Taint trigger (suspected): Unsuccessful or partially completed Cloud
+Run job provisioning. Confirm using original logs and state history.
+
+Subsequent deployment blocker (confirmed): Deletion protection
+prevented Terraform from replacing affected job resources.
+
+Recovery blockers (confirmed errors): Unsupported configuration
+argument, Terraform version incompatibility, workspace locking,
+remote state upload failure and undeclared variables.
+
+The service account configuration preceded the incident, but the
+available evidence does not establish whether missing IAM bindings,
+provisioning order, IAM propagation delay or another issue caused
+each initial permission failure.
+
+
+REQUIRED PERMISSIONS
+------------------------------------------------------------
+GCP runtime service account:
+- roles/secretmanager.secretAccessor on required secrets, using
+  least-privilege access.
+
+Terraform deployment identity:
+- iam.serviceaccounts.actAs on the runtime service account, commonly
+  granted through roles/iam.serviceAccountUser.
+
+Authorized Terraform operator:
+- Appropriate workspace state read/write access for untaint.
+
+Terraform administrator:
+- Appropriate workspace lock/unlock permissions when necessary.
+
+GCP IAM access and Terraform Cloud state access are separate controls.
+
+
+
+CONCLUSION
+------------------------------------------------------------
+The FAD API QA Terraform deployment encountered IAM permission errors
+following introduction of the service account configuration. Failed
+job provisioning is the suspected trigger for resource tainting.
+Subsequent replacement attempts were blocked by deletion protection.
+Recovery attempts encountered additional configuration, version and
+remote state management issues.
+
+GCP IAM and Terraform Cloud administration support is required to
+validate the permissions, recover affected resource state and complete
+the deployment through an approved change process.
